@@ -1,0 +1,6 @@
+keys/
+*.bfc
+__pycache__/
+.pytest_cache/
+bfcrypt.log
+docs/
