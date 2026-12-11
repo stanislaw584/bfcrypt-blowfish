@@ -55,13 +55,14 @@ def import_key(store, path):
         with open(path) as f:
             key_id, key_hex = f.read().strip().split(":")
         key = bytes.fromhex(key_hex)
-        ok_id = len(bytes.fromhex(key_id)) == core.KEY_ID_LEN
+        id_bytes = bytes.fromhex(key_id)
+        ok_id = len(id_bytes) == core.KEY_ID_LEN
+        key_id = id_bytes.hex()  # приводим к одному виду: без пробелов и в нижнем регистре
     except ValueError:
         raise core.BfError("это не файл ключа bfcrypt") from None
     if not ok_id:
         raise core.BfError("это не файл ключа bfcrypt")
     core.check_key(key)
-    key_id = key_id.lower()
     if key_id in store.ids():  # чужой файл ключа не должен подменить уже сохраненный ключ
         raise core.BfError(f"ключ {key_id} уже есть в хранилище")
     store.add(key_id, key)
