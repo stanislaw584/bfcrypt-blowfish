@@ -4,6 +4,8 @@
 """
 import hashlib
 import os
+import shutil
+import tempfile
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -40,7 +42,11 @@ def decrypt_path(store, path):
 
 
 def export_key(store, key_id, path):
-    with open(path, "w") as f:
+    # файл ключа доступен только владельцу (как и сами ключи в хранилище)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if hasattr(os, "fchmod"):  # на Windows прав в стиле POSIX нет
+        os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as f:
         f.write(f"{key_id}:{store.get(key_id).hex()}")
 
 
@@ -55,21 +61,25 @@ def import_key(store, path):
     if not ok_id:
         raise core.BfError("это не файл ключа bfcrypt")
     core.check_key(key)
+    key_id = key_id.lower()
+    if key_id in store.ids():  # чужой файл ключа не должен подменить уже сохраненный ключ
+        raise core.BfError(f"ключ {key_id} уже есть в хранилище")
     store.add(key_id, key)
     return key_id
 
 
-def self_test(store, folder):
-    """Шифрует и расшифровывает небольшой текст и сравнивает хеши."""
-    src = os.path.join(folder, "bfcrypt_test.txt")
-    with open(src, "w", encoding="utf-8") as f:
-        f.write("Проверка Blowfish: этот текст должен вернуться без изменений.\n" * 100)
-    enc, _ = encrypt_path(store, src)
-    dec, _ = decrypt_path(store, enc)
-    same = sha256_of(src) == sha256_of(dec)
-    for p in (src, enc, dec):
-        os.remove(p)
-    return same
+def self_test(store):
+    """Шифрует и расшифровывает небольшой текст и сравнивает хеши (во временной папке)."""
+    folder = tempfile.mkdtemp()
+    try:
+        src = os.path.join(folder, "test.txt")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("Проверка Blowfish: этот текст должен вернуться без изменений.\n" * 100)
+        enc, _ = encrypt_path(store, src)
+        dec, _ = decrypt_path(store, enc)
+        return sha256_of(src) == sha256_of(dec)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 # ---- window ----
@@ -185,8 +195,7 @@ class App:
 
     def test(self):
         def go():
-            folder = os.path.dirname(self.path) if self.path else os.path.expanduser("~")
-            ok = self_test(self.store, folder)
+            ok = self_test(self.store)
             self.say("Самопроверка пройдена: текст вернулся без изменений" if ok else "Самопроверка НЕ пройдена")
         self.run(go)
 
