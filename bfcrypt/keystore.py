@@ -71,6 +71,13 @@ class FileKeyStore:
             self._set_active(key_id)
         return key_id
 
+    def add(self, key_id, key):
+        """Сохраняет ключ, созданный на другом компьютере, и делает его активным."""
+        fd = os.open(self._path(key_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(key.hex())
+        self._set_active(key_id)
+
     def get(self, key_id):
         p = self._path(key_id)
         if not os.path.exists(p):
@@ -115,6 +122,13 @@ class KeyringKeyStore:
         if activate:
             self.kr.set_password(self.SERVICE, "__active__", key_id)
         return key_id
+
+    def add(self, key_id, key):
+        """Сохраняет ключ, созданный на другом компьютере, и делает его активным."""
+        index = self._index()
+        self.kr.set_password(self.SERVICE, key_id, key.hex())
+        self.kr.set_password(self.SERVICE, "__index__", ",".join(index + [key_id]))
+        self.kr.set_password(self.SERVICE, "__active__", key_id)
 
     def get(self, key_id):
         raw = self.kr.get_password(self.SERVICE, key_id)
