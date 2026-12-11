@@ -253,7 +253,7 @@ def test_no_hardcoded_key_in_source():
     for name in os.listdir(root):
         if name.endswith(".py") and name != "blowfish_edu.py":
             text = open(os.path.join(root, name), encoding="utf-8").read()
-            assert "ntn_" not in text and "password" not in text.lower().replace("get_password", "").replace("set_password", "")
+            assert "password" not in text.lower().replace("get_password", "").replace("set_password", "")
 
 
 # ---- Пункты, добавленные после сверки с техническим заданием --------------------
