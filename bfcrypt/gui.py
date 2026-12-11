@@ -114,7 +114,20 @@ def self_test(store):
         shutil.rmtree(folder, ignore_errors=True)
 
 
-# ---- window ----
+def friendly(error):
+    """Понятный текст ошибки для окна (в консольной версии сообщения остаются прежними)."""
+    if isinstance(error, core.FormatError):
+        return "Это не зашифрованный файл bfcrypt. Для расшифровки выберите файл с расширением .bfc"
+    if isinstance(error, core.AuthError):
+        return "Неверный ключ или файл изменен, расшифровать нельзя"
+    if isinstance(error, core.KeyNotFound):
+        return "Нужного ключа нет на этом компьютере. Загрузите его кнопкой «Загрузить ключ из файла»"
+    if "no active key" in str(error):
+        return "Сначала создайте ключ или загрузите его из файла"
+    return str(error)
+
+
+# ---- окно ----
 
 class App:
     def __init__(self, root):
@@ -183,8 +196,8 @@ class App:
             self.fail(e)
 
     def fail(self, error):
-        self.say(f"Ошибка: {error}")
-        messagebox.showerror("Ошибка", str(error))
+        self.say(f"Ошибка: {friendly(error)}")
+        messagebox.showerror("Ошибка", friendly(error))
 
     def new_key(self):
         def go():
@@ -273,6 +286,8 @@ class App:
 
     def encrypted(self, result):
         dst, kid, sha = result
+        self.path = dst  # теперь выбран зашифрованный файл: его можно сразу расшифровать
+        self.file_label.config(text=dst)
         self.say(f"Зашифровано: {dst}\n  ключ {kid}\n  SHA-256 исходного файла: {sha}")
 
     def decrypt(self):
