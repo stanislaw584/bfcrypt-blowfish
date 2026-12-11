@@ -4,8 +4,10 @@
 """
 import hashlib
 import os
+import queue
 import shutil
 import tempfile
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -17,14 +19,6 @@ EXT = ".bfc"
 
 # ---- операции (без окон, чтобы их можно было проверять без экрана) ----
 
-def sha256_of(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def free_name(path):
     """Если файл с таким именем уже есть, добавляет номер: имя (2).ext. Чужие файлы не затираем."""
     base, ext = os.path.splitext(path)
@@ -35,20 +29,46 @@ def free_name(path):
     return new
 
 
-def encrypt_path(store, path):
+def encrypt_path(store, path, progress=None):
+    """Шифрует файл. Возвращает (имя результата, id ключа, SHA-256 исходного файла)."""
     key_id = store.active_id()
     dst = free_name(path + EXT)
-    core.encrypt_file(path, dst, store.get(key_id), bytes.fromhex(key_id))
-    return dst, key_id
+    total = os.path.getsize(path)
+    sha, done = hashlib.sha256(), 0
+
+    def source(f):  # читает файл по кускам и заодно считает хеш и процент
+        nonlocal done
+        for chunk in core.read_chunks(f):
+            sha.update(chunk)
+            done += len(chunk)
+            if progress:
+                progress(done, total)
+            yield chunk
+
+    with open(path, "rb") as fin, core.atomic_output(dst) as fout:
+        for part in core.encrypt_chunks(source(fin), store.get(key_id), bytes.fromhex(key_id)):
+            fout.write(part)
+    return dst, key_id, sha.hexdigest()
 
 
-def decrypt_path(store, path):
+def decrypt_path(store, path, progress=None):
+    """Расшифровывает файл. Возвращает (имя результата, id ключа, SHA-256 результата)."""
     key_id, _ = core.read_header(path)  # в заголовке файла записано, какой ключ нужен
     name = path[: -len(EXT)] if path.endswith(EXT) else path
     base, ext = os.path.splitext(name)
     dst = free_name(base + "_расшифрован" + ext)
-    core.decrypt_file(path, dst, store.get(key_id.hex()))
-    return dst, key_id.hex()
+    total = os.path.getsize(path) - core.HEADER_LEN - core.TAG_LEN
+    sha, done = hashlib.sha256(), 0
+    chunks = core.decrypt_chunks(path, store.get(key_id.hex()))
+    first = next(chunks, b"")  # до этого момента проверяется подпись всего файла
+    with core.atomic_output(dst) as fout:
+        for part in (first, *chunks):
+            fout.write(part)
+            sha.update(part)
+            done += len(part)
+            if progress:
+                progress(done, total)
+    return dst, key_id.hex(), sha.hexdigest()
 
 
 def export_key(store, key_id, path):
@@ -87,9 +107,9 @@ def self_test(store):
         src = os.path.join(folder, "test.txt")
         with open(src, "w", encoding="utf-8") as f:
             f.write("Проверка Blowfish: этот текст должен вернуться без изменений.\n" * 100)
-        enc, _ = encrypt_path(store, src)
-        dec, _ = decrypt_path(store, enc)
-        return sha256_of(src) == sha256_of(dec)
+        enc, _, sha_before = encrypt_path(store, src)
+        _, _, sha_after = decrypt_path(store, enc)
+        return sha_before == sha_after
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -123,9 +143,17 @@ class App:
         self.file_label.pack(anchor="w")
         row = ttk.Frame(files)
         row.pack(anchor="w", pady=(6, 0))
+        self.work_buttons = [
+            ttk.Button(row, text="Зашифровать", command=self.encrypt),
+            ttk.Button(row, text="Расшифровать", command=self.decrypt),
+        ]
         ttk.Button(row, text="Выбрать файл", command=self.pick_file).pack(side="left")
-        ttk.Button(row, text="Зашифровать", command=self.encrypt).pack(side="left", padx=4)
-        ttk.Button(row, text="Расшифровать", command=self.decrypt).pack(side="left", padx=4)
+        for b in self.work_buttons:
+            b.pack(side="left", padx=4)
+        self.bar = ttk.Progressbar(files, maximum=100)
+        self.bar.pack(fill="x", pady=(8, 0))
+        self.percent = ttk.Label(files, text="")
+        self.percent.pack(anchor="w")
 
         ttk.Button(root, text="Самопроверка (зашифровать и расшифровать тестовый текст)",
                    command=self.test).pack(padx=10, pady=4, anchor="w")
@@ -152,8 +180,11 @@ class App:
         try:
             action()
         except Exception as e:  # любая ошибка (в том числе хранилища ключей) должна дойти до окна, а не пропасть
-            self.say(f"Ошибка: {e}")
-            messagebox.showerror("Ошибка", str(e))
+            self.fail(e)
+
+    def fail(self, error):
+        self.say(f"Ошибка: {error}")
+        messagebox.showerror("Ошибка", str(error))
 
     def new_key(self):
         def go():
@@ -189,21 +220,72 @@ class App:
         if not self.path:
             raise core.BfError("сначала выберите файл")
 
+    def start_task(self, work, finish):
+        """Запускает work(progress) в отдельном потоке, чтобы окно не замирало.
+
+        Потоки не должны трогать окно, поэтому они только кладут сообщения в очередь,
+        а окно раз в 100 мс забирает их и обновляет полосу.
+        """
+        self.messages = queue.Queue()
+
+        def target():
+            try:
+                result = work(lambda done, total: self.messages.put(("progress", done / max(total, 1))))
+                self.messages.put(("done", result))
+            except Exception as e:
+                self.messages.put(("error", e))
+
+        for b in self.work_buttons:
+            b.config(state="disabled")
+        self.bar["value"] = 0
+        self.percent.config(text="Идет проверка файла...")
+        threading.Thread(target=target, daemon=True).start()
+        self.root.after(100, self.check_messages, finish)
+
+    def check_messages(self, finish):
+        while True:
+            try:
+                kind, value = self.messages.get_nowait()
+            except queue.Empty:
+                self.root.after(100, self.check_messages, finish)
+                return
+            if kind == "progress":
+                self.bar["value"] = value * 100
+                self.percent.config(text=f"{int(value * 100)} %")
+                continue
+            for b in self.work_buttons:
+                b.config(state="normal")
+            if kind == "done":
+                self.bar["value"] = 100
+                self.percent.config(text="Готово")
+                self.run(lambda: finish(value))
+            else:
+                self.percent.config(text="Ошибка")
+                self.fail(value)
+            return
+
     def encrypt(self):
         def go():
             self.need_file()
-            before = sha256_of(self.path)
-            dst, kid = encrypt_path(self.store, self.path)
-            self.say(f"Зашифровано: {dst}\n  ключ {kid}\n  SHA-256 исходного файла: {before}")
+            path = self.path
+            self.start_task(lambda progress: encrypt_path(self.store, path, progress), self.encrypted)
         self.run(go)
+
+    def encrypted(self, result):
+        dst, kid, sha = result
+        self.say(f"Зашифровано: {dst}\n  ключ {kid}\n  SHA-256 исходного файла: {sha}")
 
     def decrypt(self):
         def go():
             self.need_file()
-            dst, kid = decrypt_path(self.store, self.path)
-            self.say(f"Расшифровано: {dst}\n  ключ {kid}\n  SHA-256 результата:      {sha256_of(dst)}\n"
-                     "  Если хеш совпал с хешем исходного файла, файл вернулся без изменений")
+            path = self.path
+            self.start_task(lambda progress: decrypt_path(self.store, path, progress), self.decrypted)
         self.run(go)
+
+    def decrypted(self, result):
+        dst, kid, sha = result
+        self.say(f"Расшифровано: {dst}\n  ключ {kid}\n  SHA-256 результата:      {sha}\n"
+                 "  Если хеш совпал с хешем исходного файла, файл вернулся без изменений")
 
     def test(self):
         def go():
