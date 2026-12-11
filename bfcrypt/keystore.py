@@ -126,6 +126,8 @@ class KeyringKeyStore:
     def add(self, key_id, key):
         """Сохраняет ключ, созданный на другом компьютере, и делает его активным."""
         index = self._index()
+        if key_id in index:
+            raise BfError(f"key {key_id} already exists")
         self.kr.set_password(self.SERVICE, key_id, key.hex())
         self.kr.set_password(self.SERVICE, "__index__", ",".join(index + [key_id]))
         self.kr.set_password(self.SERVICE, "__active__", key_id)

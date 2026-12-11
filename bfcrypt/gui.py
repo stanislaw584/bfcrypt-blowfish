@@ -25,10 +25,20 @@ def sha256_of(path):
     return h.hexdigest()
 
 
+def free_name(path):
+    """Если файл с таким именем уже есть, добавляет номер: имя (2).ext. Чужие файлы не затираем."""
+    base, ext = os.path.splitext(path)
+    new, n = path, 1
+    while os.path.lexists(new):
+        n += 1
+        new = f"{base} ({n}){ext}"
+    return new
+
+
 def encrypt_path(store, path):
     key_id = store.active_id()
-    dst = path + EXT
-    core.encrypt_file(path, dst, store.get(key_id), bytes.fromhex(key_id), force=True)
+    dst = free_name(path + EXT)
+    core.encrypt_file(path, dst, store.get(key_id), bytes.fromhex(key_id))
     return dst, key_id
 
 
@@ -36,24 +46,25 @@ def decrypt_path(store, path):
     key_id, _ = core.read_header(path)  # в заголовке файла записано, какой ключ нужен
     name = path[: -len(EXT)] if path.endswith(EXT) else path
     base, ext = os.path.splitext(name)
-    dst = base + "_расшифрован" + ext  # исходный файл не перезаписываем
-    core.decrypt_file(path, dst, store.get(key_id.hex()), force=True)
+    dst = free_name(base + "_расшифрован" + ext)
+    core.decrypt_file(path, dst, store.get(key_id.hex()))
     return dst, key_id.hex()
 
 
 def export_key(store, key_id, path):
     # файл ключа доступен только владельцу (как и сами ключи в хранилище)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)  # не идем по ссылке
+    fd = os.open(path, flags, 0o600)
     if hasattr(os, "fchmod"):  # на Windows прав в стиле POSIX нет
         os.fchmod(fd, 0o600)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(f"{key_id}:{store.get(key_id).hex()}")
 
 
 def import_key(store, path):
     try:
-        with open(path) as f:
-            key_id, key_hex = f.read().strip().split(":")
+        with open(path, encoding="utf-8") as f:
+            key_id, key_hex = f.read(1000).strip().split(":")  # файл ключа маленький, лишнее не читаем
         key = bytes.fromhex(key_hex)
         id_bytes = bytes.fromhex(key_id)
         ok_id = len(id_bytes) == core.KEY_ID_LEN
@@ -140,7 +151,7 @@ class App:
         """Выполняет действие, а ошибку показывает в окне."""
         try:
             action()
-        except (core.BfError, OSError, ValueError) as e:
+        except Exception as e:  # любая ошибка (в том числе хранилища ключей) должна дойти до окна, а не пропасть
             self.say(f"Ошибка: {e}")
             messagebox.showerror("Ошибка", str(e))
 
