@@ -98,6 +98,19 @@ def import_key(store, path):
     return key_id
 
 
+def friendly(error):
+    """Понятный текст ошибки для окна (в консольной версии сообщения остаются прежними)."""
+    if isinstance(error, core.FormatError):
+        return "Это не зашифрованный файл bfcrypt. Для расшифровки выберите файл с расширением .bfc"
+    if isinstance(error, core.AuthError):
+        return "Неверный ключ или файл изменен, расшифровать нельзя"
+    if isinstance(error, core.KeyNotFound):
+        return "Нужного ключа нет на этом компьютере. Загрузите его кнопкой «Загрузить ключ из файла»"
+    if "no active key" in str(error):
+        return "Сначала создайте ключ или загрузите его из файла"
+    return str(error)
+
+
 # ---- окно ----
 
 class App:
@@ -164,8 +177,8 @@ class App:
             self.fail(e)
 
     def fail(self, error):
-        self.say(f"Ошибка: {str(error)}")
-        messagebox.showerror("Ошибка", str(error))
+        self.say(f"Ошибка: {friendly(error)}")
+        messagebox.showerror("Ошибка", friendly(error))
 
     def new_key(self):
         def go():
