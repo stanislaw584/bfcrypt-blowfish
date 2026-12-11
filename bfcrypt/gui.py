@@ -1,12 +1,10 @@
-"""Простое окно для bfcrypt: ключи, шифрование и расшифровка файла, самопроверка.
+"""Простое окно для bfcrypt: ключи, шифрование и расшифровка файла.
 
 Запуск: python -m bfcrypt.gui
 """
 import hashlib
 import os
 import queue
-import shutil
-import tempfile
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -100,20 +98,6 @@ def import_key(store, path):
     return key_id
 
 
-def self_test(store):
-    """Шифрует и расшифровывает небольшой текст и сравнивает хеши (во временной папке)."""
-    folder = tempfile.mkdtemp()
-    try:
-        src = os.path.join(folder, "test.txt")
-        with open(src, "w", encoding="utf-8") as f:
-            f.write("Проверка Blowfish: этот текст должен вернуться без изменений.\n" * 100)
-        enc, _, sha_before = encrypt_path(store, src)
-        _, _, sha_after = decrypt_path(store, enc)
-        return sha_before == sha_after
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
-
-
 def friendly(error):
     """Понятный текст ошибки для окна (в консольной версии сообщения остаются прежними)."""
     if isinstance(error, core.FormatError):
@@ -167,9 +151,6 @@ class App:
         self.bar.pack(fill="x", pady=(8, 0))
         self.percent = ttk.Label(files, text="")
         self.percent.pack(anchor="w")
-
-        ttk.Button(root, text="Самопроверка (зашифровать и расшифровать тестовый текст)",
-                   command=self.test).pack(padx=10, pady=4, anchor="w")
 
         self.log = tk.Text(root, height=14, state="disabled", wrap="word")
         self.log.pack(fill="both", expand=True, padx=10, pady=(4, 10))
@@ -301,13 +282,6 @@ class App:
         dst, kid, sha = result
         self.say(f"Расшифровано: {dst}\n  ключ {kid}\n  SHA-256 результата:      {sha}\n"
                  "  Если хеш совпал с хешем исходного файла, файл вернулся без изменений")
-
-    def test(self):
-        def go():
-            ok = self_test(self.store)
-            self.say("Самопроверка пройдена: текст вернулся без изменений" if ok else "Самопроверка НЕ пройдена")
-        self.run(go)
-
 
 def main():
     root = tk.Tk()
